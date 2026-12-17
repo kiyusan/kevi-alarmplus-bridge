@@ -1,0 +1,3 @@
+# ESP32 USB シリアル連携を有効化する場合のみインストールしてください
+# pip install -r requirements-esp32.txt
+pyserial>=3.5

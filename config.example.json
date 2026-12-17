@@ -1,0 +1,70 @@
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8765,
+    "webhook_path": "/kevi/eew",
+    "health_path": "/health"
+  },
+  "observation_point": {
+    "name": "東京都千代田区（サンプル）",
+    "latitude": 35.6812,
+    "longitude": 139.7671,
+    "site_amplification_arv": 1.4,
+    "fault_type_correction_d": "auto"
+  },
+  "travel_time": {
+    "method": "jma2001",
+    "table_path": "data/jma2001.json.gz",
+    "simple_vp_km_s": 6.0,
+    "simple_vs_km_s": 3.5
+  },
+  "intensity_policy": {
+    "plum_fallback_radius_km": 150.0,
+    "default_depth_km_when_unknown": 10
+  },
+  "alarm_plus": {
+    "host": "127.0.0.1",
+    "port": 50001,
+    "bind_ip": null,
+    "timeout_seconds": 3.0,
+    "min_intensity": 3,
+    "warning_min_intensity": 1,
+    "always_forward_warning": true,
+    "announced_office": 3,
+    "epicenter_csv_path": "auto"
+  },
+  "event_policy": {
+    "allow_replay": false,
+    "replay_time_shift": false,
+    "allow_test": true,
+    "allow_training": true,
+    "bypass_threshold_for_test": true,
+    "test_fallback_lead_seconds": 15,
+    "state_ttl_seconds": 1800
+  },
+  "esp32": {
+    "enabled": false,
+    "port": "COM3",
+    "baudrate": 9600,
+    "timeout_seconds": 1.0,
+    "write_timeout_seconds": 1.0,
+    "reconnect_interval_seconds": 30.0,
+    "command_on": "EMG_ON",
+    "command_off": "EMG_OFF",
+    "line_ending": "\n",
+    "min_intensity": 4,
+    "hold_after_arrival_seconds": 30,
+    "min_on_seconds": 20,
+    "max_on_seconds": 180,
+    "allow_test": false,
+    "allow_training": false,
+    "send_off_on_shutdown": true
+  },
+  "logging": {
+    "level": "INFO",
+    "file_path": "logs/bridge.log",
+    "max_bytes": 5242880,
+    "backup_count": 5,
+    "console": true
+  }
+}
