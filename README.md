@@ -36,7 +36,7 @@ Windows 環境（同一 PC 上）において、**[KyoshinEewViewer for ingen（
 - **JMA2001 標準走時表＋差し替え可能設計**: 同梱の `data/jma2001.json.gz` を双線形補間して P 波・S 波到達時刻を算出（設定で単純 S 波速度近似へ切替可）。
 - **司・翠川（1999）距離減衰式による地点震度推定**: 設定した観測地点の緯度・経度・地盤増幅率（ARV）・断層タイプ補正（既定 `"auto"`：深さ 60km 以上でスラブ内地震補正 `+0.12` を自動適用）から推定震度を算出。PLUM 法等の仮定震源要素時は近地のみ安全側フォールバックし、遠方地震による誤発報を抑制。
 - **24 時間稼働向けの状態管理**: 地震 ID・報番号による重複発火排除、古い報の破棄、続報・最終報・擬似キャンセル報の追跡、同時多発地震対応、TTL による自動メモリ解放、ローテーションログ（5MB × 5 世代）。
-- **単体 EXE ビルド対応**: PyInstaller `--onefile` により通常版（`bridge_server.exe`）とコンソール非表示常駐版（`bridge_server_bg.exe`）を生成可能。
+- **単体 EXE ビルド & GUI 設定ツール対応**: PyInstaller `--onefile` により通常版（`bridge_server.exe`）、コンソール非表示常駐版（`bridge_server_bg.exe`）、および `config.json` を GUI で安全に編集できる設定ツール（`config.exe` / `config_gui.py`）を生成可能。
 - **ESP32 シリアル連携フック（オプション）**: 既定無効（ドライラン）。有効化時は `dtr=False, rts=False` で自動リセットを防止して常時オープンし、発報時に `EMG_ON`、到達後ホールド経過またはキャンセル時に `EMG_OFF` を送出。
 
 ---
@@ -59,41 +59,69 @@ Windows 環境（同一 PC 上）において、**[KyoshinEewViewer for ingen（
 
 ## クイックスタート
 
-詳細な手順（アラーム+ 側の設定項目、KEVi トリガー推奨値、タスクスケジューラ自動起動、ESP32 接続手順）は **[docs/setup_guide.md](docs/setup_guide.md)** を参照してください。
+詳細な手順（各設定項目の意味、KEVi トリガー推奨値、タスクスケジューラ自動起動、ESP32 接続手順）は **[docs/setup_guide.md](docs/setup_guide.md)** を参照してください。
 
-### 1. 設定ファイルを作成
-`config.example.json` を `config.json` にコピーし、`observation_point`（観測地点名・緯度・経度・地盤増幅率 ARV）をご自身の環境に合わせて編集します。
+> **重要**: `config.exe` で設定を保存しただけでは連携は動作しません。以下の **①〜④** を順に設定・起動してください。また本ツールは起動時に `config.json`（および `observation_point.latitude` / `longitude`）が必須のため、`config.json` 未作成または不備のまま `bridge_server.exe` / `bridge_server_bg.exe` を起動すると案内エラー（常駐版はエラーダイアログも表示）を出して終了します。
+
+### ① `config.exe` を開いて観測地点を設定・保存
+1. 配布 ZIP を任意のフォルダに展開し、**`config.exe`** をダブルクリックします（Python 環境から起動する場合は `python config_gui.py`）。
+2. **「観測地点」タブ** で地点名・緯度・経度・地盤増幅率（ARV）を入力します（枠内の「J-SHIS」「地理院地図」ボタンからブラウザで調べられます）。
+3. **「KEVi / アラーム+」タブ** で最小震度などを確認し、下部の **「保存」** を押して `config.json` を作成します（同タブ下部に動作に必要な 3 ステップ確認枠と `docs/setup_guide.md` を開くボタンも備えています）。
+
+<details>
+<summary>手動で JSON を編集したい場合（config.example.json のコピー）</summary>
 
 ```powershell
 Copy-Item config.example.json config.json
 ```
+作成された `config.json` の `observation_point`（`name` / `latitude` / `longitude` / `site_amplification_arv`）をテキストエディタでご自身の観測地点に合わせて編集してください。
+※ `config.json` には観測地点の緯度経度が含まれるため、`.gitignore` により Git 管理対象外となっています。
 
-> **注意**: `config.json` には観測地点の緯度経度が含まれるため、`.gitignore` により Git 管理対象外となっています。
+</details>
 
-### 2. 緊急地震速報アラーム+ 側の設定
-アラーム+ の **「各種設定」→「その他の設定(2)」→「同時配信設定(TCPユニキャスト)」** で以下を設定します：
+### ② KEVi のワークフローに Webhook URL を設定
+1. KEVi の **「設定画面を開く」→「ワークフロー」** で **「新しいワークフローを作成」** し、有効チェックを ON にします。
+2. **「トリガー」** に **`(強震モニタ)緊急地震速報`** を選択します。
+3. **「アクション」** の `+` を押して **`指定したURLに内容をPOST`** を選択し、URL に以下を貼り付けて保存します（`config.exe` の「KEVi / アラーム+」タブにある **「URL をコピー」** ボタンからワンクリックでコピーできます）：
+   ```text
+   http://127.0.0.1:8765/kevi/eew
+   ```
+
+### ③ 緊急地震速報アラーム+ の『その他の設定（2）』で TCP 受信をオン
+タスクバーの `^` から緊急地震速報アラーム+ のアイコンを右クリック → **「各種設定」** → **「その他の設定（2）」** タブの **`同時配信設定(TCPユニキャスト)`** で以下を設定して「OK」で保存します：
 - `同時配信機能(TCP)オン`: **ON**
 - `動作`: **`クライアント`**
-- `サーバーのアドレス`: **`127.0.0.1`** / `ポート`: **`50001`**
+- `サーバーのアドレス`: **`127.0.0.1`** / `ポート`: **`50001`**（`config.json` の設定値と一致させる）
 - `受信震度`: **`1未満` 以上**（しきい値はブリッジ側で管理）
 - **`ログインごとにポートを占有する`**: **OFF**（画面ロック時に受信停止するのを防ぐため）
 
-### 3. ブリッジの起動とヘルス確認
-```powershell
-python bridge_server.py --config config.json
-```
-別ウィンドウの PowerShell で稼働確認：
-```powershell
-Invoke-RestMethod http://127.0.0.1:8765/health
-```
+### ④ `bridge_server.exe`（または `bridge_server_bg.exe`）を起動
+- **単体 EXE 版**: `config.json` と同じフォルダにある **`bridge_server.exe`**（コンソール表示あり）または **`bridge_server_bg.exe`**（コンソール非表示の常駐版）を起動します。
+- **Python スクリプト版**:
+  ```powershell
+  python bridge_server.py --config config.json
+  ```
+- 別ウィンドウの PowerShell で稼働確認：
+  ```powershell
+  Invoke-RestMethod http://127.0.0.1:8765/health
+  ```
+  ※ `config.exe` で設定を変更した場合は、`bridge_server.exe`（または `bridge_server_bg.exe`）を再起動して反映してください。
 
-### 4. KEVi 側のワークフロー設定
-KEVi の **「設定」→「ワークフロー」** でトリガー **`(強震モニタ)緊急地震速報`**、アクション **`指定したURLに内容をPOST`** を追加し、URL に以下を指定して保存します：
-```text
-http://127.0.0.1:8765/kevi/eew
-```
+### 配布 ZIP（Releases）の収録ファイル一覧（8 ファイル）
+GitHub Releases で配布する Windows 向け ZIP パッケージには、以下の **8 ファイル** が含まれています（`config.json` は含まれないため、展開後に `config.exe` から作成してください）：
 
-### 5. 手動訓練・疎通テスト
+| ファイル | 内容 |
+|---|---|
+| `bridge_server.exe` | 常駐ブリッジ通常版（コンソール表示あり・JMA2001 走時表同梱） |
+| `bridge_server_bg.exe` | 常駐ブリッジ常駐版（`--noconsole`・自動起動向け・JMA2001 走時表同梱） |
+| `config.exe` | GUI 設定ツール（`--noconsole`・`config.json` の作成／編集用） |
+| `config.example.json` | 設定ファイルのテンプレート（サンプル座標：東京都千代田区） |
+| `README.md` | 概要・利用条件・クイックスタート |
+| `LICENSE` | MIT License 本文 |
+| `THIRD_PARTY_NOTICES.md` | 第三者データ・学術関係式の出典表記 |
+| `docs/setup_guide.md` | 詳細セットアップ・運用ガイド（`config.exe` 内ボタンからも開けます） |
+
+### 手動訓練・疎通テスト（Python 環境）
 ```powershell
 # ダミー KEVi JSON でブリッジ〜アラーム+ を通しテスト（既定は訓練扱い・ESP32 は発報しません）
 python send_drill.py --preset chiba-east
@@ -109,16 +137,17 @@ python send_drill.py --preset cancel
 python -m unittest discover -s tests -v
 ```
 
-### 6. 単体 EXE のビルド（任意）
-Python 3.10+ 環境に PyInstaller を導入済みであれば、以下で単体 EXE を生成できます：
+### 単体 EXE のビルド（任意）
+Python 3.10+ 環境に PyInstaller を導入済みであれば、以下で 3 本の単体 EXE を生成できます：
 ```powershell
 pip install pyinstaller
 .\build_exe.bat
 ```
 - `dist\bridge_server.exe`（通常版・コンソール表示あり）
 - `dist\bridge_server_bg.exe`（常駐版・`--noconsole`）
+- `dist\config.exe`（GUI 設定ツール・`--noconsole`）
 
-EXE 単体で別フォルダへ配置する場合は、**EXE と `config.json` のみ**を配置して起動してください（`jma2001.json.gz` は同梱済み、`logs\` は EXE と同じフォルダに自動作成されます）。
+EXE 単体で別フォルダへ配置する場合は、上記 EXE と `config.json`（未作成の場合は `config.exe` と `config.example.json` を配置して `config.exe` から作成）を同じフォルダに置いて起動してください（`jma2001.json.gz` は `bridge_server*.exe` に同梱済み、`logs\` は EXE と同じフォルダに自動作成されます）。
 
 ---
 

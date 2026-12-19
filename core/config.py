@@ -11,6 +11,13 @@ from typing import Any
 from .paths import get_app_dir, get_bundle_dir, is_frozen
 
 
+CONFIG_NOT_FOUND_MESSAGE = (
+    "config.json が見つかりません。"
+    "config.example.json を config.json にコピーし、"
+    "observation_point（name / latitude / longitude）を自分の観測地点に合わせて設定してください。"
+)
+
+
 @dataclass
 class ServerConfig:
     host: str = "127.0.0.1"
@@ -21,9 +28,9 @@ class ServerConfig:
 
 @dataclass
 class ObservationPointConfig:
-    name: str = "東京都千代田区（サンプル）"
-    latitude: float = 35.6812
-    longitude: float = 139.7671
+    name: str = ""
+    latitude: float | None = None
+    longitude: float | None = None
     site_amplification_arv: float = 1.4
     fault_type_correction_d: float | str = "auto"
 
@@ -134,9 +141,11 @@ class BridgeConfig:
         return self.resolve_runtime_path(raw_path)
 
 
-def _merge_dataclass(dc_cls: type, data: dict[str, Any] | None) -> Any:
-    if not data:
+def _merge_dataclass(dc_cls: type, data: Any, section_name: str) -> Any:
+    if data is None:
         return dc_cls()
+    if not isinstance(data, dict):
+        raise ValueError(f"config.json の {section_name} セクションは JSON オブジェクトである必要があります")
     valid_keys = set(dc_cls.__dataclass_fields__.keys())
     filtered = {k: v for k, v in data.items() if k in valid_keys}
     return dc_cls(**filtered)
@@ -144,20 +153,24 @@ def _merge_dataclass(dc_cls: type, data: dict[str, Any] | None) -> Any:
 
 def load_config(config_path: str | Path) -> BridgeConfig:
     path = Path(config_path).resolve()
-    raw: dict[str, Any] = {}
-    if path.exists():
-        with path.open("r", encoding="utf-8") as f:
-            raw = json.load(f)
+    if not path.is_file():
+        raise FileNotFoundError(CONFIG_NOT_FOUND_MESSAGE)
+
+    with path.open("r", encoding="utf-8") as f:
+        raw = json.load(f)
+
+    if not isinstance(raw, dict):
+        raise ValueError("config.json のルートは JSON オブジェクトである必要があります")
 
     cfg = BridgeConfig(
-        server=_merge_dataclass(ServerConfig, raw.get("server")),
-        observation_point=_merge_dataclass(ObservationPointConfig, raw.get("observation_point")),
-        travel_time=_merge_dataclass(TravelTimeConfig, raw.get("travel_time")),
-        intensity_policy=_merge_dataclass(IntensityPolicyConfig, raw.get("intensity_policy")),
-        alarm_plus=_merge_dataclass(AlarmPlusConfig, raw.get("alarm_plus")),
-        event_policy=_merge_dataclass(EventPolicyConfig, raw.get("event_policy")),
-        esp32=_merge_dataclass(Esp32Config, raw.get("esp32")),
-        logging=_merge_dataclass(LoggingConfig, raw.get("logging")),
+        server=_merge_dataclass(ServerConfig, raw.get("server"), "server"),
+        observation_point=_merge_dataclass(ObservationPointConfig, raw.get("observation_point"), "observation_point"),
+        travel_time=_merge_dataclass(TravelTimeConfig, raw.get("travel_time"), "travel_time"),
+        intensity_policy=_merge_dataclass(IntensityPolicyConfig, raw.get("intensity_policy"), "intensity_policy"),
+        alarm_plus=_merge_dataclass(AlarmPlusConfig, raw.get("alarm_plus"), "alarm_plus"),
+        event_policy=_merge_dataclass(EventPolicyConfig, raw.get("event_policy"), "event_policy"),
+        esp32=_merge_dataclass(Esp32Config, raw.get("esp32"), "esp32"),
+        logging=_merge_dataclass(LoggingConfig, raw.get("logging"), "logging"),
         base_dir=path.parent,
         bundle_dir=get_bundle_dir(),
     )
@@ -170,12 +183,55 @@ def validate_config(cfg: BridgeConfig) -> None:
         raise ValueError(f"server.port が範囲外です: {cfg.server.port}")
     if not (1 <= cfg.alarm_plus.port <= 65535):
         raise ValueError(f"alarm_plus.port が範囲外です: {cfg.alarm_plus.port}")
-    if not (-90.0 <= cfg.observation_point.latitude <= 90.0):
-        raise ValueError(f"observation_point.latitude が範囲外です: {cfg.observation_point.latitude}")
-    if not (-180.0 <= cfg.observation_point.longitude <= 180.0):
-        raise ValueError(f"observation_point.longitude が範囲外です: {cfg.observation_point.longitude}")
-    if cfg.observation_point.site_amplification_arv <= 0:
-        raise ValueError("observation_point.site_amplification_arv は正の数である必要があります")
+
+    raw_lat = cfg.observation_point.latitude
+    if raw_lat is None:
+        raise ValueError(
+            "config.json の observation_point.latitude が未設定または null です。"
+            "観測地点の緯度（-90〜90）を設定してください。"
+        )
+    if isinstance(raw_lat, bool) or not isinstance(raw_lat, (int, float)) or not math.isfinite(raw_lat):
+        raise ValueError(
+            f"config.json の observation_point.latitude が不正です: {raw_lat!r}（-90〜90 の数値を設定してください）"
+        )
+    lat_f = float(raw_lat)
+    if not (-90.0 <= lat_f <= 90.0):
+        raise ValueError(
+            f"config.json の observation_point.latitude が範囲外です: {lat_f}（-90〜90 の範囲で設定してください）"
+        )
+    cfg.observation_point.latitude = lat_f
+
+    raw_lon = cfg.observation_point.longitude
+    if raw_lon is None:
+        raise ValueError(
+            "config.json の observation_point.longitude が未設定または null です。"
+            "観測地点の経度（-180〜180）を設定してください。"
+        )
+    if isinstance(raw_lon, bool) or not isinstance(raw_lon, (int, float)) or not math.isfinite(raw_lon):
+        raise ValueError(
+            f"config.json の observation_point.longitude が不正です: {raw_lon!r}（-180〜180 の数値を設定してください）"
+        )
+    lon_f = float(raw_lon)
+    if not (-180.0 <= lon_f <= 180.0):
+        raise ValueError(
+            f"config.json の observation_point.longitude が範囲外です: {lon_f}（-180〜180 の範囲で設定してください）"
+        )
+    cfg.observation_point.longitude = lon_f
+
+    raw_name = cfg.observation_point.name
+    if isinstance(raw_name, str) and raw_name.strip():
+        cfg.observation_point.name = raw_name.strip()
+    else:
+        cfg.observation_point.name = "観測地点"
+
+    if (
+        isinstance(cfg.observation_point.site_amplification_arv, bool)
+        or not isinstance(cfg.observation_point.site_amplification_arv, (int, float))
+        or not math.isfinite(cfg.observation_point.site_amplification_arv)
+        or cfg.observation_point.site_amplification_arv <= 0
+    ):
+        raise ValueError("observation_point.site_amplification_arv は正の有限数である必要があります")
+    cfg.observation_point.site_amplification_arv = float(cfg.observation_point.site_amplification_arv)
     raw_d = cfg.observation_point.fault_type_correction_d
     if isinstance(raw_d, bool):
         raise ValueError("observation_point.fault_type_correction_d は数値または 'auto' を指定してください")

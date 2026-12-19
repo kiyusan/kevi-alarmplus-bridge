@@ -6,6 +6,7 @@ r"""KEVi ⇔ アラーム+ 常駐ブリッジ 自動単体・統合テストス�
 
 from __future__ import annotations
 
+import io
 import json
 import socket
 import sys
@@ -25,9 +26,9 @@ BRIDGE_DIR = Path(__file__).resolve().parent.parent
 if str(BRIDGE_DIR) not in sys.path:
     sys.path.insert(0, str(BRIDGE_DIR))
 
-from bridge_server import BridgeRuntime, create_http_server, setup_logging
+from bridge_server import BridgeRuntime, _show_startup_error_dialog, create_http_server, main as bridge_main, setup_logging
 from core.alarm_client import build_alarm_tcp_frame, build_alarm_xml
-from core.config import BridgeConfig, load_config
+from core.config import CONFIG_NOT_FOUND_MESSAGE, BridgeConfig, ObservationPointConfig, load_config
 from core.epicenter import EpicenterMapper
 from core.esp32_controller import Esp32Controller
 from core.intensity import (
@@ -325,17 +326,30 @@ class TestIntensityAttenuation(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "cfg.json"
-            p.write_text('{"observation_point": {"fault_type_correction_d": "AUTO"}}', encoding="utf-8")
+            base_obs = {"name": "テスト地点", "latitude": 35.0, "longitude": 139.0}
+            p.write_text(
+                json.dumps({"observation_point": {**base_obs, "fault_type_correction_d": "AUTO"}}),
+                encoding="utf-8",
+            )
             self.assertEqual(load_config(p).observation_point.fault_type_correction_d, "auto")
 
-            p.write_text('{"observation_point": {"fault_type_correction_d": 0.0}}', encoding="utf-8")
+            p.write_text(
+                json.dumps({"observation_point": {**base_obs, "fault_type_correction_d": 0.0}}),
+                encoding="utf-8",
+            )
             self.assertEqual(load_config(p).observation_point.fault_type_correction_d, 0.0)
 
-            p.write_text('{"observation_point": {"fault_type_correction_d": "unknown"}}', encoding="utf-8")
+            p.write_text(
+                json.dumps({"observation_point": {**base_obs, "fault_type_correction_d": "unknown"}}),
+                encoding="utf-8",
+            )
             with self.assertRaises(ValueError):
                 load_config(p)
 
-            p.write_text('{"observation_point": {"fault_type_correction_d": true}}', encoding="utf-8")
+            p.write_text(
+                json.dumps({"observation_point": {**base_obs, "fault_type_correction_d": True}}),
+                encoding="utf-8",
+            )
             with self.assertRaises(ValueError):
                 load_config(p)
 
@@ -810,7 +824,10 @@ class TestFrozenPathsAndNoConsoleLogging(unittest.TestCase):
             local_csv = exe_dir / "epicenter.csv"
             local_csv.write_bytes("473,千葉県東方沖,ちばけんとうほうおき\r\n".encode("cp932"))
             cfg_file = exe_dir / "config.json"
-            cfg_file.write_text("{}", encoding="utf-8")
+            cfg_file.write_text(
+                json.dumps({"observation_point": {"name": "テスト地点", "latitude": 35.0, "longitude": 139.0}}),
+                encoding="utf-8",
+            )
 
             with (
                 mock.patch.object(sys, "frozen", True, create=True),
@@ -834,7 +851,15 @@ class TestFrozenPathsAndNoConsoleLogging(unittest.TestCase):
     def test_setup_logging_safe_when_stdout_is_none(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             cfg_path = Path(td) / "config.json"
-            cfg_path.write_text('{"logging": {"console": true, "file_path": "logs/noconsole.log"}}', encoding="utf-8")
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "observation_point": {"name": "テスト地点", "latitude": 35.0, "longitude": 139.0},
+                        "logging": {"console": True, "file_path": "logs/noconsole.log"},
+                    }
+                ),
+                encoding="utf-8",
+            )
             cfg = load_config(cfg_path)
             with mock.patch.object(sys, "stdout", None):
                 setup_logging(cfg)
@@ -848,6 +873,114 @@ class TestFrozenPathsAndNoConsoleLogging(unittest.TestCase):
             log_file = Path(td) / "logs" / "noconsole.log"
             self.assertTrue(log_file.is_file())
             self.assertIn("noconsole test line", log_file.read_text(encoding="utf-8"))
+
+
+class TestConfigRequirementAndValidation(unittest.TestCase):
+    def test_default_observation_point_has_no_hardcoded_location(self) -> None:
+        obs = ObservationPointConfig()
+        self.assertEqual(obs.name, "")
+        self.assertIsNone(obs.latitude)
+        self.assertIsNone(obs.longitude)
+
+    def test_missing_config_raises_and_exits_nonzero(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            missing = Path(td) / "config.json"
+            with self.assertRaises(FileNotFoundError) as ctx:
+                load_config(missing)
+            self.assertIn(CONFIG_NOT_FOUND_MESSAGE, str(ctx.exception))
+
+            buf = io.StringIO()
+            with (
+                mock.patch.object(sys, "stderr", buf),
+                mock.patch("bridge_server._show_startup_error_dialog") as mock_dlg,
+            ):
+                with self.assertRaises(SystemExit) as exit_ctx:
+                    bridge_main(["--config", str(missing)])
+            self.assertEqual(exit_ctx.exception.code, 1)
+            self.assertIn(CONFIG_NOT_FOUND_MESSAGE, buf.getvalue())
+            mock_dlg.assert_called_once()
+            # ログにもエラーが記録されていること
+            log_file = Path(td) / "logs" / "bridge.log"
+            self.assertTrue(log_file.is_file())
+            self.assertIn("config.json が見つかりません", log_file.read_text(encoding="utf-8"))
+
+    def test_dialog_only_shown_when_frozen_and_headless(self) -> None:
+        # CUI / 通常テスト実行ではダイアログを出さないこと
+        self.assertFalse(_show_startup_error_dialog("title", "msg"))
+
+        # frozen かつ sys.stderr is None（--noconsole EXE 実行時）のみ MessageBoxW を呼ぶこと
+        fake_user32 = mock.MagicMock()
+        fake_windll = mock.MagicMock()
+        fake_windll.user32 = fake_user32
+        fake_ctypes = mock.MagicMock()
+        fake_ctypes.windll = fake_windll
+        with (
+            mock.patch.object(sys, "platform", "win32"),
+            mock.patch.object(sys, "frozen", True, create=True),
+            mock.patch.object(sys, "stderr", None),
+            mock.patch.dict(sys.modules, {"ctypes": fake_ctypes}),
+        ):
+            shown = _show_startup_error_dialog("起動エラー", CONFIG_NOT_FOUND_MESSAGE)
+            self.assertTrue(shown)
+            fake_user32.MessageBoxW.assert_called_once()
+            args = fake_user32.MessageBoxW.call_args[0]
+            self.assertIn("config.json が見つかりません", args[1])
+
+    def test_missing_null_or_out_of_range_coords_rejected(self) -> None:
+        bad_payloads = [
+            {},
+            {"observation_point": {"name": "欠落テスト"}},
+            {"observation_point": {"name": "経度欠落", "latitude": 35.0}},
+            {"observation_point": {"name": "緯度欠落", "longitude": 139.0}},
+            {"observation_point": {"name": "緯度null", "latitude": None, "longitude": 139.0}},
+            {"observation_point": {"name": "経度null", "latitude": 35.0, "longitude": None}},
+            {"observation_point": {"name": "緯度上限超過", "latitude": 90.1, "longitude": 139.0}},
+            {"observation_point": {"name": "緯度下限超過", "latitude": -90.1, "longitude": 139.0}},
+            {"observation_point": {"name": "経度上限超過", "latitude": 35.0, "longitude": 180.1}},
+            {"observation_point": {"name": "経度下限超過", "latitude": 35.0, "longitude": -180.1}},
+            {"observation_point": {"name": "文字列緯度", "latitude": "35.0", "longitude": 139.0}},
+            {"observation_point": {"name": "真偽値経度", "latitude": 35.0, "longitude": True}},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "config.json"
+            for payload in bad_payloads:
+                p.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+                with self.assertRaises(ValueError, msg=f"Should reject: {payload}"):
+                    load_config(p)
+
+            # main() 経由でも非ゼロ終了 (exit code 1) すること
+            p.write_text(json.dumps({"observation_point": {"name": "欠落"}}, ensure_ascii=False), encoding="utf-8")
+            buf = io.StringIO()
+            with mock.patch.object(sys, "stderr", buf):
+                with self.assertRaises(SystemExit) as exit_ctx:
+                    bridge_main(["--config", str(p)])
+            self.assertEqual(exit_ctx.exception.code, 1)
+            self.assertIn("latitude", buf.getvalue())
+
+    def test_valid_config_loads_exact_observation_point(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "config.json"
+            p.write_text(
+                json.dumps(
+                    {
+                        "observation_point": {
+                            "name": "大阪府大阪市中央区（テスト）",
+                            "latitude": 34.6863,
+                            "longitude": 135.5200,
+                            "site_amplification_arv": 1.6,
+                            "fault_type_correction_d": "auto",
+                        }
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            cfg = load_config(p)
+            self.assertEqual(cfg.observation_point.name, "大阪府大阪市中央区（テスト）")
+            self.assertAlmostEqual(cfg.observation_point.latitude, 34.6863, places=4)
+            self.assertAlmostEqual(cfg.observation_point.longitude, 135.5200, places=4)
+            self.assertAlmostEqual(cfg.observation_point.site_amplification_arv, 1.6, places=4)
+            self.assertEqual(cfg.observation_point.fault_type_correction_d, "auto")
 
 
 if __name__ == "__main__":

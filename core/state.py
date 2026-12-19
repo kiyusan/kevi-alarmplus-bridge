@@ -145,7 +145,12 @@ class BridgeProcessor:
             else float(self.cfg.intensity_policy.default_depth_km_when_unknown)
         )
 
-        if event.latitude is not None and event.longitude is not None:
+        if (
+            event.latitude is not None
+            and event.longitude is not None
+            and obs_cfg.latitude is not None
+            and obs_cfg.longitude is not None
+        ):
             dist_km = epicentral_distance_km(
                 event.latitude,
                 event.longitude,

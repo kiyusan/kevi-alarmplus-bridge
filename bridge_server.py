@@ -341,7 +341,26 @@ def setup_logging(cfg: BridgeConfig) -> None:
         root.addHandler(stream_handler)
 
 
-def main() -> None:
+def _is_headless_frozen_windows() -> bool:
+    """PyInstaller --noconsole (frozen かつコンソール/stderr 無し) の Windows 実行かを判定する。"""
+    return sys.platform == "win32" and is_frozen() and sys.stderr is None
+
+
+def _show_startup_error_dialog(title: str, message: str) -> bool:
+    """コンソール非表示 EXE 実行時のみ Windows メッセージボックスで起動エラーを通知する。"""
+    if not _is_headless_frozen_windows():
+        return False
+    try:
+        import ctypes
+
+        mb_ok_iconerror = 0x00000010  # MB_OK | MB_ICONERROR
+        ctypes.windll.user32.MessageBoxW(None, message, title, mb_ok_iconerror)
+        return True
+    except Exception:
+        return False
+
+
+def main(argv: list[str] | None = None) -> None:
     app_dir = get_app_dir()
     parser = argparse.ArgumentParser(description="KEVi ⇔ 緊急地震速報アラーム+ 常駐連携ブリッジ")
     parser.add_argument(
@@ -349,23 +368,30 @@ def main() -> None:
         default=str(app_dir / "config.json"),
         help="設定ファイル config.json のパス（既定: 実行ファイルと同ディレクトリの config.json）",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     try:
         cfg = load_config(args.config)
     except Exception as exc:
-        fallback_log = app_dir / "logs" / "bridge.log"
+        cfg_abs = Path(args.config).resolve()
+        if isinstance(exc, FileNotFoundError):
+            error_msg = f"{exc}\n対象パス: {cfg_abs}"
+        else:
+            error_msg = f"設定ファイル読み込みに失敗しました ({cfg_abs}):\n{exc}"
+
+        fallback_log = cfg_abs.parent / "logs" / "bridge.log"
         try:
             fallback_log.parent.mkdir(parents=True, exist_ok=True)
             with fallback_log.open("a", encoding="utf-8") as f:
                 f.write(
                     f"{datetime.now(JST).strftime('%Y-%m-%d %H:%M:%S')} [ERROR] "
-                    f"設定ファイル読み込みエラー ({args.config}): {exc}\n"
+                    f"{error_msg.replace(chr(10), ' | ')}\n"
                 )
         except Exception:
             pass
         if sys.stderr is not None:
-            print(f"[エラー] 設定ファイル読み込みに失敗しました ({args.config}): {exc}", file=sys.stderr)
+            print(f"[エラー] {error_msg}", file=sys.stderr)
+        _show_startup_error_dialog("KEVi ⇔ アラーム+ ブリッジ 起動エラー", error_msg)
         raise SystemExit(1)
 
     setup_logging(cfg)
